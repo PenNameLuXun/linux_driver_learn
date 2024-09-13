@@ -1,0 +1,6 @@
+[submodule "linux-trovad"]
+	path = linux-trovad
+	url = https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+[submodule "WSL2-Linux-Kernel"]
+	path = WSL2-Linux-Kernel
+	url = https://github.com/microsoft/WSL2-Linux-Kernel.git

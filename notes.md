@@ -1,0 +1,179 @@
+
+
+# 命令
+
+清理linux构建目录:
+
+`make clean`:保留.config文件，其他生成物都删除掉
+
+`make distclean`: 这是全清理，包括.config文件
+
+
+
+查看模块的元信息，如作者，介绍等：
+```bash
+objdump -d -j .modinfo /lib/modules/5.15.153.1-microsoft-standard-WSL2+/kernel/net/ipv4/ipip.ko
+```
+`*.ko`文件就是一个驱动文件。可能的输出：
+```
+/lib/modules/5.15.153.1-microsoft-standard-WSL2+/kernel/net/ipv4/ipip.ko:     file format elf64-x86-64
+
+
+Disassembly of section .modinfo:
+
+0000000000000000 <__UNIQUE_ID_alias635>:
+   0:   61 6c 69 61 73 3d 6e 65 74 64 65 76 2d 74 75 6e     alias=netdev-tun
+  10:   6c 30 00                                            l0.
+
+0000000000000013 <__UNIQUE_ID_alias634>:
+  13:   61 6c 69 61 73 3d 72 74 6e 6c 2d 6c 69 6e 6b 2d     alias=rtnl-link-
+  23:   69 70 69 70 00                                      ipip.
+
+0000000000000028 <__UNIQUE_ID_license633>:
+  28:   6c 69 63 65 6e 73 65 3d 47 50 4c 00                 license=GPL.
+
+0000000000000034 <__UNIQUE_ID_log_ecn_error632>:
+  34:   70 61 72 6d 3d 6c 6f 67 5f 65 63 6e 5f 65 72 72     parm=log_ecn_err
+  44:   6f 72 3a 4c 6f 67 20 70 61 63 6b 65 74 73 20 72     or:Log packets r
+  54:   65 63 65 69 76 65 64 20 77 69 74 68 20 63 6f 72     eceived with cor
+  64:   72 75 70 74 65 64 20 45 43 4e 00                    rupted ECN.
+
+000000000000006f <__UNIQUE_ID_log_ecn_errortype631>:
+  6f:   70 61 72 6d 74 79 70 65 3d 6c 6f 67 5f 65 63 6e     parmtype=log_ecn
+  7f:   5f 65 72 72 6f 72 3a 62 6f 6f 6c 00                 _error:bool.
+
+000000000000008b <__UNIQUE_ID_srcversion102>:
+  8b:   73 72 63 76 65 72 73 69 6f 6e 3d 41 41 36 37 38     srcversion=AA678
+  9b:   37 44 42 30 38 38 42 30 41 34 37 35 33 42 33 43     7DB088B0A4753B3C
+  ab:   34 44 00                                            4D.
+
+00000000000000ae <__UNIQUE_ID_depends101>:
+  ae:   64 65 70 65 6e 64 73 3d 74 75 6e 6e 65 6c 34 00     depends=tunnel4.
+
+00000000000000be <__UNIQUE_ID_retpoline100>:
+  be:   72 65 74 70 6f 6c 69 6e 65 3d 59 00                 retpoline=Y.
+
+00000000000000ca <__UNIQUE_ID_intree99>:
+  ca:   69 6e 74 72 65 65 3d 59 00                          intree=Y.
+
+00000000000000d3 <__UNIQUE_ID_name98>:
+  d3:   6e 61 6d 65 3d 69 70 69 70 00                       name=ipip.
+
+00000000000000dd <__UNIQUE_ID_vermagic97>:
+  dd:   76 65 72 6d 61 67 69 63 3d 35 2e 31 35 2e 31 35     vermagic=5.15.15
+  ed:   33 2e 31 2d 6d 69 63 72 6f 73 6f 66 74 2d 73 74     3.1-microsoft-st
+  fd:   61 6e 64 61 72 64 2d 57 53 4c 32 2b 20 53 4d 50     andard-WSL2+ SMP
+ 10d:   20 6d 6f 64 5f 75 6e 6c 6f 61 64 20 6d 6f 64 76      mod_unload modv
+ 11d:   65 72 73 69 6f 6e 73 20 00                          ersions .
+```
+
+
+
+# kbuild
+
+基于三个文件：
+`Kconfig`: 主要用于在kernel树中(这意味着模块需要在源代码目录中)得代码构建。
+`Kbuild`:用于构建,如果构建存在就用它，否则Makefile
+`Makefile`:用于构建,如果Kbuild存在，那么先用Kbuild，否则用它。
+
+
+
+# linux kernel core helpers
+## 资源冲突
+使用`spinlock`和`mutex`来处理资源冲突的问题，硬件一般只要一个，因此内核处理时必须考虑到多个cpu核心同时竞争资源的问题。一般使用这两种方法来实现。
+
+### spinlock
+用的较多，调用其相关api来实现，需要传入一个spinlock对象，这些spin_lock上锁，spin_unlock解锁；成对出现
+
+**spin_lock源码**
+```c
+//in include/linux/spinlock.h
+static __always_inline void spin_lock(spinlock_t *lock)
+{
+	raw_spin_lock(&lock->rlock);
+}
+...
+#define raw_spin_lock(lock)	_raw_spin_lock(lock)
+
+//in include/linux/spinlock_api_up.h
+#define _raw_spin_lock(lock)			__LOCK(lock)
+...
+#define __LOCK(lock) \
+  do { preempt_disable(); ___LOCK(lock); } while (0)
+...
+#define ___LOCK(lock) \
+  do { __acquire(lock); (void)(lock); } while (0)
+...
+
+
+
+#define __LOCK_IRQ(lock) \
+  do { local_irq_disable(); __LOCK(lock); } while (0)
+
+#define __LOCK_IRQSAVE(lock, flags) \
+  do { local_irq_save(flags); __LOCK(lock); } while (0)
+
+```
+从源码看，实际上最后调用到了`__acquire(lock)`函数，并且调用前使用`preempt_disable()`禁止了cpu调度，保证cpu一直在while循环等待锁被释放。(这相当于锁住了cpu)
+
+如果使用 `spin_lock_irq`(而不是spin_lock)那么最后会调用到`local_irq_disable`函数，这将禁止中断，中断禁止了，那么基于中断的调度也被禁用(但注意主动调度schedule()没被禁止，因此任然要调用一下preempt_disable())，这保证了cpu不会跳转到特定的中断程序，为何要禁止中断呢？因为如果cpu获取到一个锁后，如果发生中断，中断程序又去获取同一个自旋锁，那么将会产生死锁。
+
+
+### mutex
+mutex和spinlock最大不同就是：**1.当没获取到锁(资源正在被别人使用)时，cpu可以将当前进程任务置于睡眠状态**，然后它去干别的事儿(执行其他进程或任务)；**2.这将最大化的利用cpu资源，保证cpu一直都在干活儿，没空转(白白耗电)；** 但缺点是**3.需要进行任务进程上下文切换**。
+
+mutex锁原理
+
+基于`wait_event`函数来实现锁任务，`wake_up`实现解锁,都需要传入同一个`wait_queue_head_t`的结构体变量。
+
+通过一个`wait_queue`来保存当前被锁住(睡眠了的)的任务(保存到了传入的`wait_queue_head_t`链表变量中);`wait_queue`还需要传入一个条件，让满足条件的情况下可以直接返回(意味着资源满足)，而且在wake_up时也需要再确认该条件是满足的。
+
+```c
+// in include/linux/wait.h
+#define wait_event(wq_head, condition)						\
+do {										\
+	might_sleep();								\
+	if (condition)								\
+		break;								\
+	__wait_event(wq_head, condition);					\
+} while (0)
+...
+#define __wait_event(wq_head, condition)					\
+	(void)___wait_event(wq_head, condition, TASK_UNINTERRUPTIBLE, 0, 0,	\
+			    schedule())
+
+...
+#define ___wait_event(wq_head, condition, state, exclusive, ret, cmd)		\
+({										\
+	__label__ __out;							\
+	struct wait_queue_entry __wq_entry;					\
+	long __ret = ret;	/* explicit shadow */				\
+										\
+	init_wait_entry(&__wq_entry, exclusive ? WQ_FLAG_EXCLUSIVE : 0);	\
+	for (;;) {								\
+		long __int = prepare_to_wait_event(&wq_head, &__wq_entry, state);\
+										\
+		if (condition)							\
+			break;							\
+										\
+		if (___wait_is_interruptible(state) && __int) {			\
+			__ret = __int;						\
+			goto __out;						\
+		}								\
+										\
+		cmd;								\
+	}									\
+	finish_wait(&wq_head, &__wq_entry);					\
+__out:	__ret;									\
+})
+
+```
+可以看到最后实际上是调用了`___wait_event`宏,使用了一个for循环，并在循环中判断了条件，如果满足就直接返回，否则就会执行`cmd`而这个cmd是一个宏参数，实际上就是`schedule()`函数，这将触发cpu调用运行其他任务;当其他任务执行时，就会去让condition变为true，并且会调用wake_up函数来将wq_head中的睡眠的任务(也就是这里的for循环任务)状态更新到可执行，从而回到执行队列中(被调度执行)，这时for循环中的条件会被再次判断，从而跳出循环，实现了功能。
+
+
+### spinlock 还是 mutex？
+
+1. 确定资源竞争时间很短的情况用spinlock  (空转消耗 比 上下文切换 代价更少)
+2. 中断上下文情况只能用spinlock     (执行中断程序时cpu应该赶紧执行完中断代码，而不是切换到其他任务去执行进程代码，倒反天罡了属于是，进程代码能有我中断代码优先级高？)
+3. 耗时长的竞争情况(必须是进程上下文哈)考虑使用mutex    (空转消耗 比 上下文切换 代价更大了)
+4. I/O的时间很长，一般就使用mutex，原理同第3条
