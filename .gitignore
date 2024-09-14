@@ -1,3 +1,6 @@
 *.cmd
 *.ko
+*.o
+*.symvers
+*.order
 local-wsl-kernel
