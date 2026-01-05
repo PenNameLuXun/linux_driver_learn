@@ -224,3 +224,146 @@ kernel框架针对中断将其分为两部分：`上部分`和`下部分`，前�
 
 
 local-wsl-kernel -> /home/groot/projects/WSL2-Linux-Kernel
+
+
+### 驱动和设备的匹配
+
+
+内如如何知道有哪些设备呢？一些可动态识别的总线设备是可以动态自动识别的，比如usb，但嵌入式开发中soc中的设备一般都不能自动获取到，需要告知内核硬件的布局和情况，因此要么通过代码(模块代码)通知内核或者是
+`acpi`方式(x86)或者是设备树dts声明(arm rsic)；这些不能动态识别的设备就叫做platform_device，对应的驱动也是platform_dirver.
+
+`platform_driver`类的原型
+```c
+struct platform_driver {
+	int (*probe)(struct platform_device *);
+
+	/*
+	 * Traditionally the remove callback returned an int which however is
+	 * ignored by the driver core. This led to wrong expectations by driver
+	 * authors who thought returning an error code was a valid error
+	 * handling strategy. To convert to a callback returning void, new
+	 * drivers should implement .remove_new() until the conversion it done
+	 * that eventually makes .remove() return void.
+	 */
+	int (*remove)(struct platform_device *);
+	void (*remove_new)(struct platform_device *);
+
+	void (*shutdown)(struct platform_device *);
+	int (*suspend)(struct platform_device *, pm_message_t state);
+	int (*resume)(struct platform_device *);
+	struct device_driver driver;
+	const struct platform_device_id *id_table;
+	bool prevent_deferred_probe;
+};
+
+struct device_driver {
+	const char		*name;
+	struct bus_type		*bus;
+
+	struct module		*owner;
+	const char		*mod_name;	/* used for built-in modules */
+
+	bool suppress_bind_attrs;	/* disables bind/unbind via sysfs */
+	enum probe_type probe_type;
+
+	const struct of_device_id	*of_match_table;
+	const struct acpi_device_id	*acpi_match_table;
+
+	int (*probe) (struct device *dev);
+	void (*sync_state)(struct device *dev);
+	int (*remove) (struct device *dev);
+	void (*shutdown) (struct device *dev);
+	int (*suspend) (struct device *dev, pm_message_t state);
+	int (*resume) (struct device *dev);
+	const struct attribute_group **groups;
+	const struct attribute_group **dev_groups;
+
+	const struct dev_pm_ops *pm;
+	void (*coredump) (struct device *dev);
+
+	struct driver_private *p;
+};
+
+```
+
+`platform_device` 设备类的原型
+```c
+struct platform_device {
+	const char	*name;
+	int		id;
+	bool		id_auto;
+	struct device	dev;
+	u64		platform_dma_mask;
+	struct device_dma_parameters dma_parms;
+	u32		num_resources;
+	struct resource	*resource;
+
+	const struct platform_device_id	*id_entry;
+	/*
+	 * Driver name to force a match.  Do not set directly, because core
+	 * frees it.  Use driver_set_override() to set or clear it.
+	 */
+	const char *driver_override;
+
+	/* MFD cell pointer */
+	struct mfd_cell *mfd_cell;
+
+	/* arch specific additions */
+	struct pdev_archdata	archdata;
+};
+```
+
+
+
+
+
+#### 1.设备树dts
+设备树声明设备时通过dts那样的标记性树结构来描述，当一个节点A处于一个节点B下，且节点B的compitabel数据是`simple-bus`时，那么这个节点A就是一个platform_device，kernel解析dts时会自动把这种设备当成platform_device，并为它创建实例，然后挂载到对应的platform bus中(实际上就是一个数组保存这个实例，这个数组是叫做platform bus 设备数组)，然后查询“platform bus”中挂载的驱动，进行匹配。
+
+设备树的匹配方式是通过 platform_driver.driver.of_match_table 表和设备节点中的compitabel属性值来完成的，前者是驱动声明的支持的设备匹配名字，后者直接表达了设备的匹配名，如果发现相等，那么就可以调用probe函数进行进一步探测和为设备实际分配资源了。
+
+驱动也需要被注册到kernel中去(有api可以调用)，或者告知kernel驱动支持的设备，才能进行匹配：
+如果需要让kernel可以在没加载驱动时检测到了设备树上的platform_device设备，那么驱动代码也需要导出支持的设备给kernel提前知道，通过 MODULE_DEVICE_TABLE 即可（注意这次第一个参数是of）
+```c
+static const struct of_device_id mxs_mmc_dt_ids[] = {
+ {
+ .compatible = "fsl,imx23-mmc",
+ .data = (void *) IMX23_SSP,
+ },{
+ .compatible = "fsl,imx28-mmc",
+ .data = (void *) IMX28_SSP,
+ }, {
+ /* sentinel */
+ }
+};
+MODULE_DEVICE_TABLE(of, mxs_mmc_dt_ids);
+```
+
+#### 2.代码声明
+代码声明设备的情况就需要通过kernel提供的api来注册到kernel中去，这种方式需要用户自行实例化platform_device对象，然后注册到kernel中，但不用去手动匹配，和dts声明一样，注册后kernel会自动去对应的所属总线数组中查找对应的驱动来匹配。
+
+代码声明的匹配是通过 platform_driver.id_table表和设备的platform_device.id_entry以及platform_device.name来实现的，也就是说如果通过代码的话需要填写好这些值，方便进行匹配
+
+同样如果需要让kernel可以在没加载驱动时检测到了代码声明的设备，那么驱动代码也需要导出支持的设备给kernel提前知道，通过MODULE_DEVICE_TABLE即可，注意这次第一个参数是platform（其实第一个参数就是告知表的成员类型？）
+```c
+static const struct platform_device_id mxs_ssp_ids[] = {
+ {
+ .name = "imx23-mmc",
+ .driver_data = IMX23_SSP,
+ }, {
+ .name = "imx28-mmc",
+ .driver_data = IMX28_SSP,
+ }, {
+ /* sentinel */
+ }
+};
+MODULE_DEVICE_TABLE(platform, mxs_ssp_ids);
+```
+
+> 这种方式几乎已经不用了，只是以前老的方式，为了兼容还存在着，你不应该用这种方式来声明设备.
+
+
+#### 3.acpi
+和dts差不多，因为x86对硬件有统一的标准，通过acpi主板程序可以自动枚举出设备给kernel，所以不用编写dts文件。
+
+匹配时通过 platform_driver.driver.acpi_match_table来实现的，驱动编写好这个就行。
